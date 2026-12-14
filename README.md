@@ -7,13 +7,15 @@ No `ssh -L`, no remembering ports.
 
 ![A toast after a dev server on "workstation" started listening on port 5173](docs/images/toast.png)
 
-![The status strip: four forwarded ports, and one skipped because another machine already has it](docs/images/strip.png)
+![The status strip: one chip per machine, and a port skipped because localhost:4999 is already taken here](docs/images/strip.png)
 
 - **Automatic.** Every port a remote machine starts listening on is forwarded to the same port here,
   and removed when it closes.
 - **Safe on conflicts.** If `localhost:<port>` is already taken here, the port is skipped and a toast
   says what holds it. Nothing is remapped behind your back.
-- **Status strip.** Every forwarded port at a glance. Click to open in the browser, right-click to stop.
+- **Status strip.** One chip per machine with its port count, so the strip stays short however many
+  ports there are. Click a machine for its ports: click one to open it in the browser, or stop it.
+  Ports with a problem always stay on the strip.
 - **Cmd-click.** Click `http://localhost:3000` in a remote terminal and it opens here, forwarding the
   port first if needed.
 - **Tunnels outlive the window.** Forwards keep working with Herdr closed. Only the detection of new
@@ -74,7 +76,10 @@ python3 -m http.server 5173 --bind 127.0.0.1
 ### 2. Watch it get forwarded
 
 Within about 3 seconds a toast appears: **Forwarded devbox:5173**. The strip at the bottom of the
-window shows the port with a blue dot.
+window shows the port with a blue dot. Once a machine has more than one port, the strip shows a single
+`devbox 3` chip for it instead, and clicking that chip lists its ports:
+
+![The popover for "workstation": five forwarded ports with a stop button each, and one in red because localhost:4999 is taken here](docs/images/popover.png)
 
 On this computer:
 
@@ -84,13 +89,14 @@ curl -I http://localhost:5173   # HTTP/1.0 200 OK
 
 ### 3. Open it
 
-Click the `:5173` chip in the strip, or Cmd-click (Ctrl-click on Linux) the URL your dev server
+Click the `:5173` chip in the strip (or its row in the machine's popover), or Cmd-click (Ctrl-click on Linux) the URL your dev server
 prints, like `http://localhost:5173/`. Either opens it in your browser here.
 
 ### 4. Stop and resume
 
-Right-click a chip to stop forwarding that port. It turns grey and stays stopped while the server
-runs. Click it to resume. Once the remote port closes, it's forgotten.
+Click **stop** on a port's row in the popover (or right-click the port) to stop forwarding it. It turns
+grey and stays stopped while the server runs. Click **resume** to forward it again. The machine chip
+then counts only the ports still forwarded, like `devbox 2/3`. Once the remote port closes, it's forgotten.
 
 ### 5. Stop the server
 
@@ -100,7 +106,8 @@ Press Ctrl-C on `devbox`. The forward is removed within one scan, with a toast:
 ### 6. When a port is already taken
 
 If something on this computer already listens on that port, say your own app on `:3000`, the remote
-`:3000` is skipped. A warning toast names the program holding it, and the chip turns red.
+`:3000` is skipped. A warning toast names the program holding it, and a red `:3000` chip appears on
+the strip next to the machine's chip. Problem ports always stay on the strip, never only in the popover.
 Stop the local program and the forward happens on the next scan.
 
 If two remote machines serve the same port, the one listed first in `priority` (see below) gets it.
@@ -175,7 +182,8 @@ shows, or run `./install.sh` again. `herdr-app status` lists mod errors.
 **A port isn't forwarded and there's no toast.** It's filtered out: check its port and process name
 against `config.js` with the commands above. Cmd-click its URL to forward it anyway.
 
-**"Can't forward devbox:…", or a red chip (click it: "retrying in 5 min").** The ssh connection failed.
+**"Can't forward devbox:…", or a red chip like `devbox 3 · 3 failed` (click it: "retrying in 5 min").**
+The ssh connection failed.
 Run `ssh -o BatchMode=yes <user>@devbox true` and fix what it says. The mod tries that machine
 again every 5 minutes (`retryMs`); Cmd-click a URL from it to retry right away.
 

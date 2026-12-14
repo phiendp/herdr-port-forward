@@ -1,8 +1,9 @@
 // Auto port forwarding (like Rex): every port a remote machine starts listening on
 // is forwarded to the same localhost port here. If that local port is taken, it is
-// skipped with a warning. The strip shows what's forwarded; click opens, right-click stops.
+// skipped with a warning. The strip shows one chip per machine (click: its ports in a
+// popover) and every port that has a problem, so problems never hide in the popover.
 import { View, div } from "gpui-kit";
-import { h_flex } from "gpui-base";
+import { h_flex, v_flex, Popover } from "gpui-base";
 import { theme, notify, checking, shared } from "herdr";
 import { config } from "./config.js";
 import {
@@ -16,6 +17,7 @@ export default class PortForward extends View {
     this.warned = new Set(); // keys already warned about, cleared when resolved
     this.retryAt = new Map(); // machine → time to try connecting again after a failure
     this.busy = false;
+    this.openMachine = null; // machine whose popover is open
     if (checking()) return;
     cx.timer.every(config.intervalMs, (cx) => this.tick(cx));
     this.tick(cx);
@@ -137,27 +139,85 @@ export default class PortForward extends View {
     this.tick(cx);
   }
 
+  // One port: click opens (or resumes, or explains), right-click stops.
+  act(e, cx) {
+    if (e.status === "on") { openUrl(`http://localhost:${e.port}`); this.openMachine = null; cx.notify(); }
+    else if (e.status === "muted") this.unmute(e, cx);
+    else notify({ title: `${e.machine}:${e.port} not forwarded`, body: e.detail, level: "warning", timeout: 8000 });
+  }
+
   render() {
     const t = theme();
     const color = { on: t.done, conflict: t.blocked, error: t.blocked, muted: t.dim };
-    const chip = (e) =>
-      h_flex().id(`pf-${e.machine}-${e.port}`).gap(6).items_center().px(8).h(20).rounded(4)
-        .hover((s) => s.bg(t.hover))
-        .on_click((_ev, cx) => {
-          if (e.status === "on") openUrl(`http://localhost:${e.port}`);
-          else if (e.status === "muted") this.unmute(e, cx);
-          else notify({ title: `${e.machine}:${e.port} not forwarded`, body: e.detail, level: "warning", timeout: 8000 });
-        })
-        .on_mouse_down("right", (_ev, cx) => { if (e.status !== "muted") this.stop(e, cx); })
-        .child(div().size(6).rounded(3).bg(color[e.status]))
+    const dot = (c) => div().flex_none().size(6).rounded(3).bg(c);
+    const right = (e) => (_ev, cx) => { cx.stop_propagation(); if (e.status !== "muted") this.stop(e, cx); };
+
+    // A port on the strip itself: a machine's only port, or one with a problem.
+    const portChip = (e) =>
+      h_flex().id(`pf-${e.machine}-${e.port}`).flex_none().gap(6).items_center().px(8).h(20).rounded(4)
+        .cursor_pointer().hover((s) => s.bg(t.hover))
+        .tooltip(e.detail ? `${e.machine}:${e.port} · ${e.detail}` : `${e.machine}:${e.port} · ${e.cmd}`)
+        .on_click((_ev, cx) => this.act(e, cx))
+        .on_mouse_down("right", right(e))
+        .child(dot(color[e.status]))
         .child(div().text_color(e.status === "muted" ? t.dim : t.foreground).child(`:${e.port}`))
         .child(div().text_color(t.dim).child(`${e.machine} · ${e.cmd}`));
 
-    return h_flex().id("root").size_full().px(10).gap(4).items_center().bg(t.chrome)
+    // A row in a machine's popover.
+    const row = (e) => {
+      const action = e.status === "on" ? "stop" : e.status === "muted" ? "resume" : null;
+      return h_flex().id(`pfr-${e.machine}-${e.port}`).gap(8).items_center().px(8).h(26).rounded(4)
+        .cursor_pointer().hover((s) => s.bg(t.hover)).when(Boolean(e.detail), (el) => el.tooltip(e.detail))
+        .on_click((_ev, cx) => this.act(e, cx))
+        .on_mouse_down("right", right(e))
+        .child(dot(color[e.status]))
+        .child(div().w(48).flex_none().text_color(e.status === "muted" ? t.dim : t.foreground).child(`:${e.port}`))
+        .child(div().flex_1().min_w(0).truncate().text_color(e.status === "conflict" || e.status === "error" ? t.blocked : t.dim)
+          .child(e.status === "on" ? e.cmd : `${e.cmd} · ${e.detail}`))
+        .when(action !== null, (el) => el.child(
+          div().id(`pfa-${e.machine}-${e.port}`).flex_none().px(6).rounded(3).text_color(t.muted)
+            .hover((s) => s.bg(t.selected).text_color(t.foreground))
+            .on_click((_ev, cx) => { cx.stop_propagation(); action === "stop" ? this.stop(e, cx) : this.unmute(e, cx); })
+            .child(action)));
+    };
+
+    // A machine with several ports: one chip, its ports in a popover above the strip.
+    const machineChip = (machine, list) => {
+      const on = list.filter((e) => e.status === "on").length;
+      const failed = list.filter((e) => e.status === "error").length;
+      const label = failed ? `${list.length} · ${failed} failed` : on === list.length ? `${on}` : `${on}/${list.length}`;
+      const trigger = h_flex().id(`pfm-${machine}`).flex_none().gap(6).items_center().px(8).h(20).rounded(4)
+        .cursor_pointer().hover((s) => s.bg(t.hover)).when(this.openMachine === machine, (el) => el.bg(t.selected))
+        .tooltip(`${machine}: ${list.map((e) => e.port).join(", ")}`)
+        .child(dot(failed ? t.blocked : on ? t.done : t.dim))
+        .child(div().text_color(t.foreground).child(machine))
+        .child(div().text_color(failed ? t.blocked : t.dim).child(label));
+      const panel = v_flex().w(340).max_h(420).overflow_y_scroll().p(4).gap(1)
+        .bg(t.popover).border(1).border_color(t.border).rounded(8).shadow_lg().text_size(12.5)
+        .child(h_flex().px(8).pt(4).pb(6).gap(6).items_center().text_color(t.dim)
+          .child(div().text_color(t.foreground).child(machine))
+          .child(div().child(`${on} of ${list.length} forwarded`)))
+        .children(list.map(row))
+        .child(div().px(8).pt(6).pb(4).text_size(11.5).text_color(t.dim).child("Click a port to open it in your browser."));
+      return Popover.new(`pfp-${machine}`).anchor("bottom_left")
+        .open(this.openMachine === machine)
+        .on_open_change((open, cx) => { this.openMachine = open ? machine : null; cx.notify(); })
+        .trigger(trigger).content(panel);
+    };
+
+    // machine → its entries, in scan order (priority, then name).
+    const groups = new Map();
+    for (const e of this.entries) groups.set(e.machine, [...(groups.get(e.machine) ?? []), e]);
+    const chips = [];
+    for (const [machine, list] of groups) {
+      if (list.length === 1) { chips.push(portChip(list[0])); continue; }
+      chips.push(machineChip(machine, list));
+      for (const e of list) if (e.status === "conflict") chips.push(portChip(e)); // always visible
+    }
+
+    return h_flex().id("root").size_full().px(10).gap(4).items_center().bg(t.chrome).overflow_hidden()
       .border_t(1).border_color(t.border).text_size(11.8).text_color(t.muted)
-      .child(div().text_color(t.dim).pr(4).child("⇄ ports"))
-      .children(this.entries.length ? this.entries.map(chip) : [div().text_color(t.dim).child("no remote ports")])
-      .child(div().flex_1())
-      .when(this.entries.length > 0, (el) => el.child(div().text_color(t.dim).child("click: open · right-click: stop")));
+      .child(div().flex_none().text_color(t.dim).pr(4).child("⇄ ports"))
+      .children(chips.length ? chips : [div().text_color(t.dim).child("no remote ports")]);
   }
 }
